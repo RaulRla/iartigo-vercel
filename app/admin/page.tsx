@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
+import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -22,6 +23,8 @@ import {
   Eye,
   Trash2,
   Edit,
+  Shield,
+  AlertTriangle,
 } from "lucide-react"
 
 interface User {
@@ -33,6 +36,7 @@ interface User {
   articlesUsed: number
   articlesLimit?: number
   creditsRemaining: number
+  lastLoginAt?: string
   createdAt: string
   _count?: {
     articles: number
@@ -65,15 +69,30 @@ interface Payment {
 }
 
 export default function AdminPage() {
+  const router = useRouter()
   const [users, setUsers] = useState<User[]>([])
   const [articles, setArticles] = useState<Article[]>([])
   const [payments, setPayments] = useState<Payment[]>([])
   const [loading, setLoading] = useState(true)
+  const [isAdmin, setIsAdmin] = useState<boolean | null>(null)
   const [stats, setStats] = useState({
     totalUsers: 0,
     totalArticles: 0,
     totalRevenue: 0,
     completedArticles: 0,
+    usersByPlan: {
+      'Por Artigo': 0,
+      'Profissional': 0,
+      'Institucional': 0,
+      'Administrador': 0,
+    },
+    revenueByPlan: {
+      'per-article': 0,
+      'monthly': 0,
+      'annual': 0,
+    },
+    activeUsers: 0,
+    newUsersToday: 0,
   })
 
   const fetchData = async () => {
@@ -97,16 +116,60 @@ export default function AdminPage() {
       const paymentsData = await paymentsRes.json()
       setPayments(paymentsData.payments || [])
 
-      // Calculate stats
+      // Calculate detailed stats
       const totalUsers = usersData.users?.length || 0
       const totalRevenue = paymentsData.payments?.reduce((sum: number, p: Payment) => 
         p.status === 'completed' ? sum + p.amount : sum, 0) || 0
+
+      // Calculate users by plan
+      const usersByPlan = {
+        'Por Artigo': 0,
+        'Profissional': 0,
+        'Institucional': 0,
+        'Administrador': 0,
+      }
+      
+      usersData.users?.forEach((user: User) => {
+        usersByPlan[user.plan as keyof typeof usersByPlan]++
+      })
+
+      // Calculate revenue by plan type
+      const revenueByPlan = {
+        'per-article': 0,
+        'monthly': 0,
+        'annual': 0,
+      }
+      
+      paymentsData.payments?.forEach((payment: Payment) => {
+        if (payment.status === 'completed') {
+          revenueByPlan[payment.planType as keyof typeof revenueByPlan] += payment.amount
+        }
+      })
+
+      // Calculate active users (logged in last 30 days)
+      const thirtyDaysAgo = new Date()
+      thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30)
+      const activeUsers = usersData.users?.filter((user: User) => {
+        if (!user.lastLoginAt) return false
+        return new Date(user.lastLoginAt) > thirtyDaysAgo
+      }).length || 0
+
+      // Calculate new users today
+      const today = new Date()
+      today.setHours(0, 0, 0, 0)
+      const newUsersToday = usersData.users?.filter((user: User) => {
+        return new Date(user.createdAt) >= today
+      }).length || 0
       
       setStats({
         totalUsers,
         totalArticles: articlesData?.articles?.length || 0,
         totalRevenue,
         completedArticles: articlesData?.articles?.filter((a: Article) => a.status === 'completed').length || 0,
+        usersByPlan,
+        revenueByPlan,
+        activeUsers,
+        newUsersToday,
       })
 
     } catch (error) {
@@ -116,8 +179,29 @@ export default function AdminPage() {
     }
   }
 
+  // Verificar se usuário é admin
   useEffect(() => {
-    fetchData()
+    const checkAdminAccess = async () => {
+      try {
+        const response = await fetch('/api/auth/me')
+        if (response.ok) {
+          const data = await response.json()
+          if (data.user?.role === 'admin') {
+            setIsAdmin(true)
+            fetchData()
+          } else {
+            setIsAdmin(false)
+          }
+        } else {
+          setIsAdmin(false)
+        }
+      } catch (error) {
+        console.error('Erro ao verificar acesso admin:', error)
+        setIsAdmin(false)
+      }
+    }
+
+    checkAdminAccess()
   }, [])
 
   const getStatusColor = (status: string) => {
@@ -144,6 +228,28 @@ export default function AdminPage() {
       style: 'currency',
       currency: 'BRL',
     }).format(amount)
+  }
+
+  // Verificar se usuário não é admin
+  if (isAdmin === false) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+        <Card className="w-full max-w-md">
+          <CardContent className="p-6 text-center">
+            <div className="flex justify-center mb-4">
+              <AlertTriangle className="h-12 w-12 text-red-500" />
+            </div>
+            <h2 className="text-2xl font-bold text-gray-900 mb-2">Acesso Negado</h2>
+            <p className="text-gray-600 mb-6">
+              Você não tem permissão para acessar o painel administrativo.
+            </p>
+            <Button onClick={() => router.push('/dashboard')}>
+              Voltar ao Dashboard
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    )
   }
 
   if (loading) {
@@ -179,7 +285,7 @@ export default function AdminPage() {
                   <Users className="h-8 w-8 text-blue-600" />
                 </div>
                 <div className="ml-4">
-                  <p className="text-sm font-medium text-gray-500">Usuários</p>
+                  <p className="text-sm font-medium text-gray-500">Total Usuários</p>
                   <p className="text-2xl font-bold text-gray-900">{stats.totalUsers}</p>
                 </div>
               </div>
@@ -190,11 +296,11 @@ export default function AdminPage() {
             <CardContent className="p-6">
               <div className="flex items-center">
                 <div className="flex-shrink-0">
-                  <FileText className="h-8 w-8 text-green-600" />
+                  <Shield className="h-8 w-8 text-green-600" />
                 </div>
                 <div className="ml-4">
-                  <p className="text-sm font-medium text-gray-500">Artigos</p>
-                  <p className="text-2xl font-bold text-gray-900">{stats.totalArticles}</p>
+                  <p className="text-sm font-medium text-gray-500">Usuários Ativos</p>
+                  <p className="text-2xl font-bold text-gray-900">{stats.activeUsers}</p>
                 </div>
               </div>
             </CardContent>
@@ -207,7 +313,7 @@ export default function AdminPage() {
                   <CreditCard className="h-8 w-8 text-purple-600" />
                 </div>
                 <div className="ml-4">
-                  <p className="text-sm font-medium text-gray-500">Receita</p>
+                  <p className="text-sm font-medium text-gray-500">Receita Total</p>
                   <p className="text-2xl font-bold text-gray-900">{formatCurrency(stats.totalRevenue)}</p>
                 </div>
               </div>
@@ -218,12 +324,69 @@ export default function AdminPage() {
             <CardContent className="p-6">
               <div className="flex items-center">
                 <div className="flex-shrink-0">
-                  <Database className="h-8 w-8 text-orange-600" />
+                  <FileText className="h-8 w-8 text-orange-600" />
                 </div>
                 <div className="ml-4">
-                  <p className="text-sm font-medium text-gray-500">Concluídos</p>
-                  <p className="text-2xl font-bold text-gray-900">{stats.completedArticles}</p>
+                  <p className="text-sm font-medium text-gray-500">Novos Hoje</p>
+                  <p className="text-2xl font-bold text-gray-900">{stats.newUsersToday}</p>
                 </div>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Additional Stats */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+          <Card>
+            <CardHeader>
+              <CardTitle>Distribuição por Plano</CardTitle>
+              <CardDescription>Usuários cadastrados por tipo de plano</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-4">
+                {Object.entries(stats.usersByPlan).map(([plan, count]) => (
+                  <div key={plan} className="flex items-center justify-between">
+                    <span className="text-sm font-medium text-gray-600">{plan}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-lg font-bold text-gray-900">{count as number}</span>
+                      <span className="text-sm text-gray-500">
+                        ({Math.round(((count as number) / stats.totalUsers) * 100 || 0)}%)
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Receita por Tipo de Plano</CardTitle>
+              <CardDescription>Valor arrecadado por categoria</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-4">
+                {Object.entries(stats.revenueByPlan).map(([planType, amount]) => {
+                  const planName = {
+                    'per-article': 'Por Artigo',
+                    'monthly': 'Profissional',
+                    'annual': 'Institucional'
+                  }[planType] || planType
+                  
+                  return (
+                    <div key={planType} className="flex items-center justify-between">
+                      <span className="text-sm font-medium text-gray-600">{planName}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-lg font-bold text-gray-900">
+                          {formatCurrency(amount as number)}
+                        </span>
+                        <span className="text-sm text-gray-500">
+                          ({Math.round(((amount as number) / stats.totalRevenue) * 100 || 0)}%)
+                        </span>
+                      </div>
+                    </div>
+                  )
+                })}
               </div>
             </CardContent>
           </Card>
